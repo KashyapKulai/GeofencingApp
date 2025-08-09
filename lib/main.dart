@@ -89,7 +89,26 @@ void callbackDispatcher() {
       );
       print('[BG] Notification shown: outside all geofences');
     } else {
-      print('[BG] User is inside at least one geofence. No notification.');
+      // Send notification - user is inside all geofences
+      const AndroidNotificationDetails androidPlatformChannelSpecifics =
+          AndroidNotificationDetails(
+        'geofence_channel',
+        'Geofence Notifications',
+        channelDescription: 'Notifies when user is inside all geofences',
+        importance: Importance.high,
+        priority: Priority.high,
+        playSound: true,
+      );
+      const NotificationDetails platformChannelSpecifics =
+          NotificationDetails(android: androidPlatformChannelSpecifics);
+
+      await flutterLocalNotificationsPlugin.show(
+        0,
+        'Geofence Alert',
+        'You are inside one of the defined geofences.',
+        platformChannelSpecifics,
+      );
+      print('[BG] Notification shown: inside all geofences');
     }
 
     return Future.value(true);
