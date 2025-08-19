@@ -18,7 +18,6 @@ const String workTaskName = 'periodic_geofence_check';
 @pragma('vm:entry-point')
 void callbackDispatcher() {
   Workmanager().executeTask((task, inputData) async {
-    // Background isolate — initialize required plugins here
     const AndroidInitializationSettings initializationSettingsAndroid =
         AndroidInitializationSettings('@mipmap/ic_launcher');
     const InitializationSettings initializationSettings = InitializationSettings(
@@ -26,7 +25,6 @@ void callbackDispatcher() {
     );
     await flutterLocalNotificationsPlugin.initialize(initializationSettings);
 
-    // Load geofences from SharedPreferences
     final SharedPreferences prefs = await SharedPreferences.getInstance();
     final String? geofencesJson = prefs.getString(geofenceStorageKey);
 
@@ -39,7 +37,6 @@ void callbackDispatcher() {
     final List<_Geofence> geofences =
         geofencesData.map((e) => _Geofence.fromMap(e)).toList();
 
-    // Get current position
     Position pos;
     try {
       pos = await Geolocator.getCurrentPosition(
@@ -53,6 +50,8 @@ void callbackDispatcher() {
     final double userLon = pos.longitude;
 
     bool insideAny = false;
+    List<String> insideFenceNames = [];
+
     for (final g in geofences) {
       final double distance = Geolocator.distanceBetween(
         g.lat,
@@ -60,17 +59,16 @@ void callbackDispatcher() {
         userLat,
         userLon,
       );
-      print('[BG] Distance to ${g.id}: $distance m (radius ${g.radius})');
+      print('[BG] Distance to ${g.name}: $distance m (radius ${g.radius})');
+
       if (distance <= g.radius) {
         insideAny = true;
-        break;
+        insideFenceNames.add(g.name);
       }
     }
 
     if (!insideAny) {
-      // Send notification - user is outside all geofences
-      const AndroidNotificationDetails androidPlatformChannelSpecifics =
-          AndroidNotificationDetails(
+      const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
         'geofence_channel',
         'Geofence Notifications',
         channelDescription: 'Notifies when user is outside all geofences',
@@ -78,37 +76,36 @@ void callbackDispatcher() {
         priority: Priority.high,
         playSound: true,
       );
-      const NotificationDetails platformChannelSpecifics =
-          NotificationDetails(android: androidPlatformChannelSpecifics);
+      const NotificationDetails platformDetails =
+          NotificationDetails(android: androidDetails);
 
       await flutterLocalNotificationsPlugin.show(
         0,
         'Geofence Alert',
         'You are outside all defined geofences.',
-        platformChannelSpecifics,
+        platformDetails,
       );
       print('[BG] Notification shown: outside all geofences');
     } else {
-      // Send notification - user is inside all geofences
-      const AndroidNotificationDetails androidPlatformChannelSpecifics =
-          AndroidNotificationDetails(
+      final insideNames = insideFenceNames.join(', ');
+      const AndroidNotificationDetails androidDetails = AndroidNotificationDetails(
         'geofence_channel',
         'Geofence Notifications',
-        channelDescription: 'Notifies when user is inside all geofences',
+        channelDescription: 'Notifies when user is inside geofences',
         importance: Importance.high,
         priority: Priority.high,
         playSound: true,
       );
-      const NotificationDetails platformChannelSpecifics =
-          NotificationDetails(android: androidPlatformChannelSpecifics);
+      const NotificationDetails platformDetails =
+          NotificationDetails(android: androidDetails);
 
       await flutterLocalNotificationsPlugin.show(
         0,
         'Geofence Alert',
-        'You are inside one of the defined geofences.',
-        platformChannelSpecifics,
+        'You are inside fence(s): $insideNames',
+        platformDetails,
       );
-      print('[BG] Notification shown: inside all geofences');
+      print('[BG] Notification shown: inside $insideNames');
     }
 
     return Future.value(true);
@@ -118,7 +115,6 @@ void callbackDispatcher() {
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  // Initialize notifications
   const AndroidInitializationSettings initializationSettingsAndroid =
       AndroidInitializationSettings('@mipmap/ic_launcher');
   const InitializationSettings initializationSettings = InitializationSettings(
@@ -126,7 +122,6 @@ void main() async {
   );
   await flutterLocalNotificationsPlugin.initialize(initializationSettings);
 
-  // Initialize Workmanager
   await Workmanager().initialize(
     callbackDispatcher,
     isInDebugMode: true,
@@ -150,13 +145,15 @@ class MyApp extends StatelessWidget {
 }
 
 class _Geofence {
-  final String id; // uuid
+  final String id;
+  final String name;
   final double lat;
   final double lon;
-  final double radius; // meters
+  final double radius;
 
   _Geofence({
     required this.id,
+    required this.name,
     required this.lat,
     required this.lon,
     required this.radius,
@@ -164,6 +161,7 @@ class _Geofence {
 
   Map<String, dynamic> toMap() => {
         'id': id,
+        'name': name,
         'lat': lat,
         'lon': lon,
         'radius': radius,
@@ -171,6 +169,7 @@ class _Geofence {
 
   factory _Geofence.fromMap(Map<String, dynamic> m) => _Geofence(
         id: m['id'],
+        name: m['name'] ?? "Unnamed Fence",
         lat: (m['lat'] as num).toDouble(),
         lon: (m['lon'] as num).toDouble(),
         radius: (m['radius'] as num).toDouble(),
@@ -208,17 +207,12 @@ class _GeofenceMapScreenState extends State<GeofenceMapScreen> {
   }
 
   Future<void> _checkAndRequestPermissions() async {
-    // Request foreground location
     if (await Permission.location.isDenied) {
       await Permission.location.request();
     }
-
-    // Request background location 
     if (await Permission.locationAlways.isDenied) {
       await Permission.locationAlways.request();
     }
-
-    // Request notification
     if (await Permission.notification.isDenied) {
       await Permission.notification.request();
     }
@@ -258,35 +252,87 @@ class _GeofenceMapScreenState extends State<GeofenceMapScreen> {
     await prefs.setString(geofenceStorageKey, jsonStr);
   }
 
+  bool _areFencesIntersecting(_Geofence newFence, List<_Geofence> existingFences) {
+    for (final g in existingFences) {
+      final distance = Geolocator.distanceBetween(
+        g.lat,
+        g.lon,
+        newFence.lat,
+        newFence.lon,
+      );
+      if (distance < (g.radius + newFence.radius)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   void _onMapTap(TapPosition tapPos, LatLng point) async {
     if (!addMode) return;
 
+    final nameController = TextEditingController();
+
+    final nameEntered = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Enter Geofence Name'),
+        content: TextField(
+          controller: nameController,
+          decoration: const InputDecoration(hintText: 'e.g. Home, Office, Gym'),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          ElevatedButton(
+            onPressed: () => Navigator.pop(context, nameController.text.trim()),
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+
+    if (nameEntered == null || nameEntered.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Fence not added. Name required.')),
+      );
+      return;
+    }
+
     final newFence = _Geofence(
       id: uuid.v4(),
+      name: nameEntered,
       lat: point.latitude,
       lon: point.longitude,
       radius: newFenceRadius,
     );
 
+    if (_areFencesIntersecting(newFence, geofences)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('⚠️ Fence intersects with existing fence. Adjust radius.'),
+          backgroundColor: Colors.red,
+        ),
+      );
+      return;
+    }
+
     setState(() {
       geofences.add(newFence);
-      addMode = false; // exit add mode after placing
+      addMode = false;
     });
 
     await _saveGeofences();
     ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Geofence added and saved')),
+      SnackBar(content: Text('Geofence "${newFence.name}" added and saved')),
     );
 
-    // Register/update periodic background task
     await _registerBackgroundTask();
   }
 
   Future<void> _registerBackgroundTask() async {
-    // Cancel previous then register new
     await Workmanager().cancelAll();
-
-    // Workmanager supports periodic tasks with minimum 15 minutes on Android.
     await Workmanager().registerPeriodicTask(
       "geofence_periodic",
       workTaskName,
@@ -318,6 +364,7 @@ class _GeofenceMapScreenState extends State<GeofenceMapScreen> {
     setState(() {
       geofences[idx] = _Geofence(
           id: geofences[idx].id,
+          name: geofences[idx].name,
           lat: geofences[idx].lat,
           lon: geofences[idx].lon,
           radius: newRadius);
@@ -340,7 +387,7 @@ class _GeofenceMapScreenState extends State<GeofenceMapScreen> {
         final g = geofences[i];
         return Card(
           child: ListTile(
-            title: Text('Fence ${i + 1} — ${g.radius.toStringAsFixed(0)} m'),
+            title: Text('${g.name} — ${g.radius.toStringAsFixed(0)} m'),
             subtitle: Text('Lat: ${g.lat.toStringAsFixed(5)}, Lon: ${g.lon.toStringAsFixed(5)}'),
             trailing: Row(
               mainAxisSize: MainAxisSize.min,
@@ -358,7 +405,6 @@ class _GeofenceMapScreenState extends State<GeofenceMapScreen> {
               ],
             ),
             onTap: () async {
-              // Edit radius inline with a dialog
               double newRadius = g.radius;
               final val = await showDialog<double>(
                 context: context,
@@ -416,7 +462,6 @@ class _GeofenceMapScreenState extends State<GeofenceMapScreen> {
           IconButton(
             icon: const Icon(Icons.settings),
             onPressed: () async {
-              // Open app settings for battery optimizations / background perms
               await openAppSettings();
             },
           )
@@ -445,7 +490,7 @@ class _GeofenceMapScreenState extends State<GeofenceMapScreen> {
                         point: userLocation!,
                         width: 40,
                         height: 40,
-                        child: Icon(Icons.location_pin),
+                        child: const Icon(Icons.location_pin),
                       )
                     ],
                   ),
@@ -533,7 +578,6 @@ class _GeofenceMapScreenState extends State<GeofenceMapScreen> {
       ),
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () async {
-          // Quick action: clear all geofences
           final confirmed = await showDialog<bool>(
             context: context,
             builder: (context) => AlertDialog(
